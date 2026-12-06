@@ -59,7 +59,7 @@ export function Navbar({ unreadCount: initialUnread }: { unreadCount?: number })
   ];
 
   return (
-    <header className="sticky top-4 z-40 mx-auto w-full max-w-6xl px-4 sm:px-6">
+    <header className="relative z-40 mx-auto w-full max-w-6xl px-4 pt-4 sm:px-6 md:sticky md:top-4 md:pt-0">
       <nav
         aria-label="Primary Navigation"
         className="card-3d-white flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 backdrop-blur-xl sm:px-6"
