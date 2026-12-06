@@ -1,0 +1,8 @@
+@"
+node_modules/
+.next/
+out/
+.env*
+*.tsbuildinfo
+next-env.d.ts
+"@ | Set-Content -Path .gitignore -Encoding UTF8
