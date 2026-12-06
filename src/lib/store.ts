@@ -348,70 +348,76 @@ export async function updatePortfolioContent(payload: {
 }): Promise<PortfolioData> {
   await ensureSeeded();
 
-  await prisma.$transaction(async (tx) => {
-    if (payload.profile) {
-      const p = payload.profile;
-      const cleanRoles = Array.isArray(p.roles)
-        ? p.roles.map((r) => String(r).trim()).filter(Boolean)
-        : DEFAULT_DATA.profile.roles;
+  if (payload.profile) {
+    const p = payload.profile;
+    const cleanRoles = Array.isArray(p.roles)
+      ? p.roles.map((r) => String(r).trim()).filter(Boolean)
+      : DEFAULT_DATA.profile.roles;
 
-      await tx.profile.upsert({
-        where: { id: 1 },
-        update: {
-          name: String(p.name ?? "").trim() || DEFAULT_DATA.profile.name,
-          roles: cleanRoles,
-          bio: String(p.bio ?? "").trim(),
-          pfp: String(p.pfp ?? "").trim() || DEFAULT_PFP,
-          email: String(p.email ?? "").trim(),
-          location: String(p.location ?? "").trim(),
-          availability: String(p.availability ?? "").trim(),
-        },
-        create: {
-          id: 1,
-          name: String(p.name ?? "").trim() || DEFAULT_DATA.profile.name,
-          roles: cleanRoles,
-          bio: String(p.bio ?? "").trim(),
-          pfp: String(p.pfp ?? "").trim() || DEFAULT_PFP,
-          email: String(p.email ?? "").trim(),
-          location: String(p.location ?? "").trim(),
-          availability: String(p.availability ?? "").trim(),
-        },
-      });
-    }
+    await prisma.profile.upsert({
+      where: { id: 1 },
+      update: {
+        name: String(p.name ?? "").trim() || DEFAULT_DATA.profile.name,
+        roles: cleanRoles,
+        bio: String(p.bio ?? "").trim(),
+        pfp: String(p.pfp ?? "").trim() || DEFAULT_PFP,
+        email: String(p.email ?? "").trim(),
+        location: String(p.location ?? "").trim(),
+        availability: String(p.availability ?? "").trim(),
+      },
+      create: {
+        id: 1,
+        name: String(p.name ?? "").trim() || DEFAULT_DATA.profile.name,
+        roles: cleanRoles,
+        bio: String(p.bio ?? "").trim(),
+        pfp: String(p.pfp ?? "").trim() || DEFAULT_PFP,
+        email: String(p.email ?? "").trim(),
+        location: String(p.location ?? "").trim(),
+        availability: String(p.availability ?? "").trim(),
+      },
+    });
+  }
 
-    if (payload.websites) {
-      await tx.websiteLink.deleteMany();
-      if (payload.websites.length > 0) {
-        await tx.websiteLink.createMany({
-          data: payload.websites.map((site, idx) => ({
-            id: site.id,
-            title: site.title,
-            url: site.url,
-            description: site.description,
-            category: site.category,
-            featured: Boolean(site.featured),
-            sortOrder: idx,
-          })),
-        });
-      }
-    }
+  if (payload.websites) {
+    await prisma.$transaction([
+      prisma.websiteLink.deleteMany(),
+      ...(payload.websites.length > 0
+        ? [
+            prisma.websiteLink.createMany({
+              data: payload.websites.map((site, idx) => ({
+                id: site.id,
+                title: site.title,
+                url: site.url,
+                description: site.description,
+                category: site.category,
+                featured: Boolean(site.featured),
+                sortOrder: idx,
+              })),
+            }),
+          ]
+        : []),
+    ]);
+  }
 
-    if (payload.socials) {
-      await tx.socialLink.deleteMany();
-      if (payload.socials.length > 0) {
-        await tx.socialLink.createMany({
-          data: payload.socials.map((social, idx) => ({
-            id: social.id,
-            platform: social.platform,
-            label: social.label,
-            handle: social.handle,
-            url: social.url,
-            sortOrder: idx,
-          })),
-        });
-      }
-    }
-  }, { maxWait: 15000, timeout: 30000 });
+  if (payload.socials) {
+    await prisma.$transaction([
+      prisma.socialLink.deleteMany(),
+      ...(payload.socials.length > 0
+        ? [
+            prisma.socialLink.createMany({
+              data: payload.socials.map((social, idx) => ({
+                id: social.id,
+                platform: social.platform,
+                label: social.label,
+                handle: social.handle,
+                url: social.url,
+                sortOrder: idx,
+              })),
+            }),
+          ]
+        : []),
+    ]);
+  }
 
   return readPortfolioData();
 }
