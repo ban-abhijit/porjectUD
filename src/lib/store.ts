@@ -282,63 +282,68 @@ function mapBlogRow(row: {
 }
 
 export async function readPortfolioData(): Promise<PortfolioData> {
-  await ensureSeeded();
+  try {
+    await ensureSeeded();
 
-  const [profileRow, websiteRows, socialRows, messageRows, blogRows] =
-    await Promise.all([
-      prisma.profile.findUnique({ where: { id: 1 } }),
-      prisma.websiteLink.findMany({ orderBy: { sortOrder: "asc" } }),
-      prisma.socialLink.findMany({ orderBy: { sortOrder: "asc" } }),
-      prisma.clientMessage.findMany({ orderBy: { createdAt: "desc" } }),
-      prisma.blogPost.findMany({
-        orderBy: { createdAt: "desc" },
-        include: { references: true },
-      }),
-    ]);
+    const [profileRow, websiteRows, socialRows, messageRows, blogRows] =
+      await Promise.all([
+        prisma.profile.findUnique({ where: { id: 1 } }),
+        prisma.websiteLink.findMany({ orderBy: { sortOrder: "asc" } }),
+        prisma.socialLink.findMany({ orderBy: { sortOrder: "asc" } }),
+        prisma.clientMessage.findMany({ orderBy: { createdAt: "desc" } }),
+        prisma.blogPost.findMany({
+          orderBy: { createdAt: "desc" },
+          include: { references: true },
+        }),
+      ]);
 
-  const profile: PortfolioProfile = profileRow
-    ? {
-        name: profileRow.name,
-        roles: profileRow.roles,
-        bio: profileRow.bio,
-        pfp: profileRow.pfp,
-        email: profileRow.email,
-        location: profileRow.location,
-        availability: profileRow.availability,
-      }
-    : DEFAULT_DATA.profile;
+    const profile: PortfolioProfile = profileRow
+      ? {
+          name: profileRow.name,
+          roles: profileRow.roles,
+          bio: profileRow.bio,
+          pfp: profileRow.pfp,
+          email: profileRow.email,
+          location: profileRow.location,
+          availability: profileRow.availability,
+        }
+      : DEFAULT_DATA.profile;
 
-  const websites: WebsiteLink[] = websiteRows.map((w) => ({
-    id: w.id,
-    title: w.title,
-    url: w.url,
-    description: w.description,
-    category: w.category,
-    featured: w.featured,
-  }));
+    const websites: WebsiteLink[] = websiteRows.map((w) => ({
+      id: w.id,
+      title: w.title,
+      url: w.url,
+      description: w.description,
+      category: w.category,
+      featured: w.featured,
+    }));
 
-  const socials: SocialLink[] = socialRows.map((s) => ({
-    id: s.id,
-    platform: s.platform as SocialPlatform,
-    label: s.label,
-    handle: s.handle,
-    url: s.url,
-  }));
+    const socials: SocialLink[] = socialRows.map((s) => ({
+      id: s.id,
+      platform: s.platform as SocialPlatform,
+      label: s.label,
+      handle: s.handle,
+      url: s.url,
+    }));
 
-  const messages: ClientMessage[] = messageRows.map((m) => ({
-    id: m.id,
-    clientName: m.clientName,
-    clientEmail: m.clientEmail,
-    subject: m.subject,
-    note: m.note,
-    createdAt: m.createdAt.toISOString(),
-    read: m.read,
-    starred: m.starred,
-  }));
+    const messages: ClientMessage[] = messageRows.map((m) => ({
+      id: m.id,
+      clientName: m.clientName,
+      clientEmail: m.clientEmail,
+      subject: m.subject,
+      note: m.note,
+      createdAt: m.createdAt.toISOString(),
+      read: m.read,
+      starred: m.starred,
+    }));
 
-  const blogs: BlogPost[] = blogRows.map(mapBlogRow);
+    const blogs: BlogPost[] = blogRows.map(mapBlogRow);
 
-  return { profile, websites, socials, messages, blogs };
+    return { profile, websites, socials, messages, blogs };
+  } catch (error) {
+    console.error("readPortfolioData database error:", error);
+    return loadInitialSeedData();
+  }
 }
 
 export async function updatePortfolioContent(payload: {
