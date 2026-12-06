@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { Prisma } from "@prisma/client";
+import { prisma } from "./prisma";
 import type {
   BlogPost,
   BlogReferenceLink,
@@ -8,12 +10,12 @@ import type {
   PortfolioData,
   PortfolioProfile,
   SocialLink,
+  SocialPlatform,
   WebsiteLink,
 } from "./types";
 import { getDomainLabel, normalizeUrl, slugifyTitle } from "./utils";
 
-const DATA_DIR = path.join(process.cwd(), "data");
-const DATA_FILE = path.join(DATA_DIR, "portfolio.json");
+const DATA_FILE = path.join(process.cwd(), "data", "portfolio.json");
 
 const DEFAULT_PFP =
   "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=500&q=80";
@@ -126,21 +128,11 @@ export const DEFAULT_DATA: PortfolioData = {
   blogs: [],
 };
 
-let writeLock: Promise<void> = Promise.resolve();
+let seedPromise: Promise<void> | null = null;
 
-async function ensureDataFile(): Promise<void> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
+async function loadInitialSeedData(): Promise<PortfolioData> {
   try {
-    await fs.access(DATA_FILE);
-  } catch {
-    await fs.writeFile(DATA_FILE, JSON.stringify(DEFAULT_DATA, null, 2), "utf8");
-  }
-}
-
-export async function readPortfolioData(): Promise<PortfolioData> {
-  await ensureDataFile();
-  const raw = await fs.readFile(DATA_FILE, "utf8");
-  try {
+    const raw = await fs.readFile(DATA_FILE, "utf8");
     const parsed = JSON.parse(raw) as Partial<PortfolioData>;
     return {
       profile: { ...DEFAULT_DATA.profile, ...(parsed.profile ?? {}) },
@@ -154,14 +146,199 @@ export async function readPortfolioData(): Promise<PortfolioData> {
   }
 }
 
-async function writePortfolioData(data: PortfolioData): Promise<PortfolioData> {
-  await ensureDataFile();
-  const nextWrite = writeLock.then(() =>
-    fs.writeFile(DATA_FILE, JSON.stringify(data, null, 2), "utf8")
-  );
-  writeLock = nextWrite.catch(() => {});
-  await nextWrite;
-  return data;
+async function ensureSeeded(): Promise<void> {
+  const existingProfile = await prisma.profile.findUnique({ where: { id: 1 } });
+  if (existingProfile) return;
+
+  if (!seedPromise) {
+    seedPromise = (async () => {
+      const again = await prisma.profile.findUnique({ where: { id: 1 } });
+      if (again) return;
+
+      const seed = await loadInitialSeedData();
+
+      await prisma.$transaction(async (tx) => {
+        await tx.profile.upsert({
+          where: { id: 1 },
+          update: {},
+          create: {
+            id: 1,
+            name: seed.profile.name,
+            roles: seed.profile.roles,
+            bio: seed.profile.bio,
+            pfp: seed.profile.pfp,
+            email: seed.profile.email,
+            location: seed.profile.location,
+            availability: seed.profile.availability,
+          },
+        });
+
+        if (seed.websites.length > 0) {
+          await tx.websiteLink.createMany({
+            data: seed.websites.map((w, idx) => ({
+              id: w.id,
+              title: w.title,
+              url: w.url,
+              description: w.description,
+              category: w.category,
+              featured: Boolean(w.featured),
+              sortOrder: idx,
+            })),
+            skipDuplicates: true,
+          });
+        }
+
+        if (seed.socials.length > 0) {
+          await tx.socialLink.createMany({
+            data: seed.socials.map((s, idx) => ({
+              id: s.id,
+              platform: s.platform,
+              label: s.label,
+              handle: s.handle,
+              url: s.url,
+              sortOrder: idx,
+            })),
+            skipDuplicates: true,
+          });
+        }
+
+        if (seed.messages.length > 0) {
+          await tx.clientMessage.createMany({
+            data: seed.messages.map((m) => ({
+              id: m.id,
+              clientName: m.clientName,
+              clientEmail: m.clientEmail,
+              subject: m.subject,
+              note: m.note,
+              createdAt: m.createdAt ? new Date(m.createdAt) : new Date(),
+              read: Boolean(m.read),
+              starred: Boolean(m.starred),
+            })),
+            skipDuplicates: true,
+          });
+        }
+
+        for (const blog of seed.blogs) {
+          await tx.blogPost.upsert({
+            where: { slug: blog.slug },
+            update: {},
+            create: {
+              id: blog.id,
+              slug: blog.slug,
+              title: blog.title,
+              subtitle: blog.subtitle ?? "",
+              content: blog.content,
+              template: blog.template ?? "neon-pink",
+              author: blog.author,
+              createdAt: blog.createdAt ? new Date(blog.createdAt) : new Date(),
+              updatedAt: blog.updatedAt ? new Date(blog.updatedAt) : new Date(),
+              references: {
+                create: (blog.references ?? []).map((r) => ({
+                  id: r.id,
+                  label: r.label,
+                  url: r.url,
+                })),
+              },
+            },
+          });
+        }
+      });
+    })().finally(() => {
+      seedPromise = null;
+    });
+  }
+
+  await seedPromise;
+}
+
+function mapBlogRow(row: {
+  id: string;
+  slug: string;
+  title: string;
+  subtitle: string;
+  content: string;
+  template: string;
+  author: string;
+  createdAt: Date;
+  updatedAt: Date;
+  references: { id: string; label: string; url: string }[];
+}): BlogPost {
+  return {
+    id: row.id,
+    slug: row.slug,
+    title: row.title,
+    subtitle: row.subtitle,
+    content: row.content,
+    template: (row.template as BlogTemplateColor) || "neon-pink",
+    author: row.author,
+    references: row.references.map((r) => ({
+      id: r.id,
+      label: r.label,
+      url: r.url,
+    })),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+export async function readPortfolioData(): Promise<PortfolioData> {
+  await ensureSeeded();
+
+  const [profileRow, websiteRows, socialRows, messageRows, blogRows] =
+    await Promise.all([
+      prisma.profile.findUnique({ where: { id: 1 } }),
+      prisma.websiteLink.findMany({ orderBy: { sortOrder: "asc" } }),
+      prisma.socialLink.findMany({ orderBy: { sortOrder: "asc" } }),
+      prisma.clientMessage.findMany({ orderBy: { createdAt: "desc" } }),
+      prisma.blogPost.findMany({
+        orderBy: { createdAt: "desc" },
+        include: { references: true },
+      }),
+    ]);
+
+  const profile: PortfolioProfile = profileRow
+    ? {
+        name: profileRow.name,
+        roles: profileRow.roles,
+        bio: profileRow.bio,
+        pfp: profileRow.pfp,
+        email: profileRow.email,
+        location: profileRow.location,
+        availability: profileRow.availability,
+      }
+    : DEFAULT_DATA.profile;
+
+  const websites: WebsiteLink[] = websiteRows.map((w) => ({
+    id: w.id,
+    title: w.title,
+    url: w.url,
+    description: w.description,
+    category: w.category,
+    featured: w.featured,
+  }));
+
+  const socials: SocialLink[] = socialRows.map((s) => ({
+    id: s.id,
+    platform: s.platform as SocialPlatform,
+    label: s.label,
+    handle: s.handle,
+    url: s.url,
+  }));
+
+  const messages: ClientMessage[] = messageRows.map((m) => ({
+    id: m.id,
+    clientName: m.clientName,
+    clientEmail: m.clientEmail,
+    subject: m.subject,
+    note: m.note,
+    createdAt: m.createdAt.toISOString(),
+    read: m.read,
+    starred: m.starred,
+  }));
+
+  const blogs: BlogPost[] = blogRows.map(mapBlogRow);
+
+  return { profile, websites, socials, messages, blogs };
 }
 
 export async function updatePortfolioContent(payload: {
@@ -169,14 +346,74 @@ export async function updatePortfolioContent(payload: {
   websites?: WebsiteLink[];
   socials?: SocialLink[];
 }): Promise<PortfolioData> {
-  const current = await readPortfolioData();
-  const updated: PortfolioData = {
-    ...current,
-    profile: payload.profile ?? current.profile,
-    websites: payload.websites ?? current.websites,
-    socials: payload.socials ?? current.socials,
-  };
-  return writePortfolioData(updated);
+  await ensureSeeded();
+
+  await prisma.$transaction(async (tx) => {
+    if (payload.profile) {
+      const p = payload.profile;
+      const cleanRoles = Array.isArray(p.roles)
+        ? p.roles.map((r) => String(r).trim()).filter(Boolean)
+        : DEFAULT_DATA.profile.roles;
+
+      await tx.profile.upsert({
+        where: { id: 1 },
+        update: {
+          name: String(p.name ?? "").trim() || DEFAULT_DATA.profile.name,
+          roles: cleanRoles,
+          bio: String(p.bio ?? "").trim(),
+          pfp: String(p.pfp ?? "").trim() || DEFAULT_PFP,
+          email: String(p.email ?? "").trim(),
+          location: String(p.location ?? "").trim(),
+          availability: String(p.availability ?? "").trim(),
+        },
+        create: {
+          id: 1,
+          name: String(p.name ?? "").trim() || DEFAULT_DATA.profile.name,
+          roles: cleanRoles,
+          bio: String(p.bio ?? "").trim(),
+          pfp: String(p.pfp ?? "").trim() || DEFAULT_PFP,
+          email: String(p.email ?? "").trim(),
+          location: String(p.location ?? "").trim(),
+          availability: String(p.availability ?? "").trim(),
+        },
+      });
+    }
+
+    if (payload.websites) {
+      await tx.websiteLink.deleteMany();
+      if (payload.websites.length > 0) {
+        await tx.websiteLink.createMany({
+          data: payload.websites.map((site, idx) => ({
+            id: site.id,
+            title: site.title,
+            url: site.url,
+            description: site.description,
+            category: site.category,
+            featured: Boolean(site.featured),
+            sortOrder: idx,
+          })),
+        });
+      }
+    }
+
+    if (payload.socials) {
+      await tx.socialLink.deleteMany();
+      if (payload.socials.length > 0) {
+        await tx.socialLink.createMany({
+          data: payload.socials.map((social, idx) => ({
+            id: social.id,
+            platform: social.platform,
+            label: social.label,
+            handle: social.handle,
+            url: social.url,
+            sortOrder: idx,
+          })),
+        });
+      }
+    }
+  });
+
+  return readPortfolioData();
 }
 
 export async function addClientMessage(input: {
@@ -185,46 +422,83 @@ export async function addClientMessage(input: {
   subject: string;
   note: string;
 }): Promise<ClientMessage> {
-  const current = await readPortfolioData();
-  const newMessage: ClientMessage = {
-    id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    clientName: input.clientName.trim() || "Anonymous Client",
-    clientEmail: input.clientEmail.trim(),
-    subject: input.subject.trim() || "New Client Note",
-    note: input.note.trim(),
-    createdAt: new Date().toISOString(),
-    read: false,
-    starred: false,
-  };
-  await writePortfolioData({
-    ...current,
-    messages: [newMessage, ...current.messages],
+  await ensureSeeded();
+
+  const created = await prisma.clientMessage.create({
+    data: {
+      id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      clientName: input.clientName.trim() || "Anonymous Client",
+      clientEmail: input.clientEmail.trim(),
+      subject: input.subject.trim() || "New Client Note",
+      note: input.note.trim(),
+      read: false,
+      starred: false,
+    },
   });
-  return newMessage;
+
+  return {
+    id: created.id,
+    clientName: created.clientName,
+    clientEmail: created.clientEmail,
+    subject: created.subject,
+    note: created.note,
+    createdAt: created.createdAt.toISOString(),
+    read: created.read,
+    starred: created.starred,
+  };
 }
 
 export async function updateClientMessage(
   id: string,
   patch: Partial<Pick<ClientMessage, "read" | "starred">>
 ): Promise<ClientMessage | null> {
-  const current = await readPortfolioData();
-  let updatedItem: ClientMessage | null = null;
-  const messages = current.messages.map((msg) => {
-    if (msg.id !== id) return msg;
-    updatedItem = { ...msg, ...patch };
-    return updatedItem;
-  });
-  if (!updatedItem) return null;
-  await writePortfolioData({ ...current, messages });
-  return updatedItem;
+  await ensureSeeded();
+
+  try {
+    const updated = await prisma.clientMessage.update({
+      where: { id },
+      data: {
+        ...(patch.read !== undefined ? { read: Boolean(patch.read) } : {}),
+        ...(patch.starred !== undefined ? { starred: Boolean(patch.starred) } : {}),
+      },
+    });
+
+    return {
+      id: updated.id,
+      clientName: updated.clientName,
+      clientEmail: updated.clientEmail,
+      subject: updated.subject,
+      note: updated.note,
+      createdAt: updated.createdAt.toISOString(),
+      read: updated.read,
+      starred: updated.starred,
+    };
+  } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2025"
+    ) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 export async function deleteClientMessage(id: string): Promise<boolean> {
-  const current = await readPortfolioData();
-  const filtered = current.messages.filter((msg) => msg.id !== id);
-  if (filtered.length === current.messages.length) return false;
-  await writePortfolioData({ ...current, messages: filtered });
-  return true;
+  await ensureSeeded();
+
+  try {
+    await prisma.clientMessage.delete({ where: { id } });
+    return true;
+  } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2025"
+    ) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 export async function createBlogPost(input: {
@@ -235,13 +509,16 @@ export async function createBlogPost(input: {
   author?: string;
   references?: { label?: string; url: string }[];
 }): Promise<BlogPost> {
-  const current = await readPortfolioData();
+  await ensureSeeded();
+
   const baseSlug = slugifyTitle(input.title);
-  const existingSlugs = new Set(current.blogs.map((b) => b.slug));
-  let slug = baseSlug;
-  if (existingSlugs.has(slug)) {
-    slug = `${baseSlug}-${Math.random().toString(36).slice(2, 6)}`;
-  }
+  const existing = await prisma.blogPost.findUnique({
+    where: { slug: baseSlug },
+    select: { id: true },
+  });
+  const slug = existing
+    ? `${baseSlug}-${Math.random().toString(36).slice(2, 6)}`
+    : baseSlug;
 
   const sanitizedReferences: BlogReferenceLink[] = (input.references ?? [])
     .map((ref, idx): BlogReferenceLink | null => {
@@ -256,36 +533,58 @@ export async function createBlogPost(input: {
     })
     .filter((item): item is BlogReferenceLink => item !== null);
 
-  const now = new Date().toISOString();
-  const newBlog: BlogPost = {
-    id: `blog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    slug,
-    title: input.title.trim(),
-    subtitle: (input.subtitle ?? "").trim(),
-    content: input.content.trim(),
-    template: input.template,
-    author: (input.author ?? "").trim() || current.profile.name,
-    references: sanitizedReferences,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  await writePortfolioData({
-    ...current,
-    blogs: [newBlog, ...current.blogs],
+  const profileRow = await prisma.profile.findUnique({
+    where: { id: 1 },
+    select: { name: true },
   });
-  return newBlog;
+
+  const created = await prisma.blogPost.create({
+    data: {
+      id: `blog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      slug,
+      title: input.title.trim(),
+      subtitle: (input.subtitle ?? "").trim(),
+      content: input.content.trim(),
+      template: input.template,
+      author: (input.author ?? "").trim() || profileRow?.name || DEFAULT_DATA.profile.name,
+      references: {
+        create: sanitizedReferences.map((r) => ({
+          id: r.id,
+          label: r.label,
+          url: r.url,
+        })),
+      },
+    },
+    include: { references: true },
+  });
+
+  return mapBlogRow(created);
 }
 
 export async function getBlogBySlug(slug: string): Promise<BlogPost | null> {
-  const current = await readPortfolioData();
-  return current.blogs.find((b) => b.slug === slug) ?? null;
+  await ensureSeeded();
+
+  const row = await prisma.blogPost.findUnique({
+    where: { slug },
+    include: { references: true },
+  });
+
+  return row ? mapBlogRow(row) : null;
 }
 
 export async function deleteBlogPost(id: string): Promise<boolean> {
-  const current = await readPortfolioData();
-  const filtered = current.blogs.filter((b) => b.id !== id);
-  if (filtered.length === current.blogs.length) return false;
-  await writePortfolioData({ ...current, blogs: filtered });
-  return true;
+  await ensureSeeded();
+
+  try {
+    await prisma.blogPost.delete({ where: { id } });
+    return true;
+  } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2025"
+    ) {
+      return false;
+    }
+    throw error;
+  }
 }
