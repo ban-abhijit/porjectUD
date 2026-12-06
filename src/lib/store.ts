@@ -242,7 +242,7 @@ async function ensureSeeded(): Promise<void> {
             },
           });
         }
-      });
+      }, { maxWait: 15000, timeout: 30000 });
     })().finally(() => {
       seedPromise = null;
     });
@@ -411,7 +411,7 @@ export async function updatePortfolioContent(payload: {
         });
       }
     }
-  });
+  }, { maxWait: 15000, timeout: 30000 });
 
   return readPortfolioData();
 }
